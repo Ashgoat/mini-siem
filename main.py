@@ -1,200 +1,146 @@
-import sqlite3
+import ipaddress
 import re
-from datetime import datetime
+import sqlite3
+from pathlib import Path
 
-# =====================================
-# 1. CONNEXION À LA BASE DE DONNÉES
-# =====================================
+BASE_DIR = Path(__file__).resolve().parent
+LOG_FILE = BASE_DIR / "test_logs.txt"
+DATABASE_FILE = BASE_DIR / "siem.db"
+BRUTE_FORCE_THRESHOLD = 5
 
-connexion = sqlite3.connect("siem.db")
-curseur = connexion.cursor()
-
-print("Connexion à la base de données réussie.")
-
-# =====================================
-# 2. CRÉATION DES TABLES
-# =====================================
-
-curseur.execute("""
-CREATE TABLE IF NOT EXISTS evenements (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    date TEXT,
-    machine TEXT,
-    service TEXT,
-    pid TEXT,
-    message TEXT
+LOG_PATTERN = re.compile(
+    r"^(?P<date>\S+)\s+(?P<machine>\S+)\s+"
+    r"(?P<service>[\w-]+)\[(?P<pid>\d+)\]:\s*(?P<message>.*)$"
 )
-""")
+IP_PATTERN = re.compile(r"\bfrom\s+([0-9.]+)\b")
 
-curseur.execute("""
-CREATE TABLE IF NOT EXISTS alertes (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    date TEXT,
-    type TEXT,
-    ip TEXT,
-    description TEXT
-)
-""")
 
-connexion.commit()
-
-print("Tables vérifiées.")
-
-# =====================================
-# 3. LECTURE DES LOGS
-# =====================================
-
-fichier_log = "test_logs.txt"
-
-with open(fichier_log, "r") as fichier:
-    lignes = fichier.readlines()
-
-print("\nNombre de lignes lues :", len(lignes))
-
-# =====================================
-# 4. ANALYSE DES LOGS
-# =====================================
-
-tentatives = {}
-
-machine = "LAPTOP-JEOKA4OH"
-
-for ligne in lignes:
-
-    resultat = re.search(
-        r"(\w+)\[(\d+)\]: (.*)",
-        ligne
+def create_tables(cursor):
+    """Create the event and alert tables when they do not exist."""
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS evenements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            date TEXT,
+            machine TEXT,
+            service TEXT,
+            pid TEXT,
+            message TEXT
+        )
+        """
+    )
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS alertes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            date TEXT,
+            type TEXT,
+            ip TEXT,
+            description TEXT
+        )
+        """
     )
 
-    if resultat:
 
-        service = resultat.group(1)
-        pid = resultat.group(2)
-        message = resultat.group(3)
+def main():
+    if not LOG_FILE.is_file():
+        raise FileNotFoundError(f"Log file not found: {LOG_FILE}")
 
-        date = datetime.now().isoformat()
+    connexion = sqlite3.connect(DATABASE_FILE)
 
-        # Vérification de l'existence de l'événement
-        curseur.execute("""
-        SELECT * FROM evenements
-        WHERE machine = ?
-        AND service = ?
-        AND pid = ?
-        AND message = ?
-        """, (machine, service, pid, message))
+    try:
+        curseur = connexion.cursor()
+        create_tables(curseur)
 
-        evenement_existant = curseur.fetchone()
+        tentatives = {}
 
-        # Enregistrement uniquement si l'événement est nouveau
-        if evenement_existant is None:
+        with LOG_FILE.open("r", encoding="utf-8") as fichier:
+            for ligne in fichier:
+                resultat = LOG_PATTERN.match(ligne.strip())
+                if not resultat:
+                    continue
 
-            curseur.execute("""
-            INSERT INTO evenements
-            (date, machine, service, pid, message)
-            VALUES (?, ?, ?, ?, ?)
-            """, (date, machine, service, pid, message))
+                date = resultat.group("date")
+                machine = resultat.group("machine")
+                service = resultat.group("service")
+                pid = resultat.group("pid")
+                message = resultat.group("message")
 
-            print("Nouvel événement enregistré.")
+                # Avoid inserting the same event again when the sample is reprocessed.
+                curseur.execute(
+                    """
+                    SELECT 1 FROM evenements
+                    WHERE machine = ? AND service = ? AND pid = ? AND message = ?
+                    LIMIT 1
+                    """,
+                    (machine, service, pid, message),
+                )
 
-        else:
+                if curseur.fetchone() is None:
+                    curseur.execute(
+                        """
+                        INSERT INTO evenements
+                        (date, machine, service, pid, message)
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                        (date, machine, service, pid, message),
+                    )
 
-            print("Événement déjà présent, ignoré.")
+                if "Failed password" not in message:
+                    continue
 
-    # =====================================
-    # 5. DÉTECTION DES CONNEXIONS ÉCHOUÉES
-    # =====================================
+                resultat_ip = IP_PATTERN.search(message)
+                if not resultat_ip:
+                    continue
 
-    if "Failed password" in ligne:
+                ip = resultat_ip.group(1)
+                try:
+                    ip = str(ipaddress.ip_address(ip))
+                except ValueError:
+                    # Ignore malformed IP-like strings in log messages.
+                    continue
 
-        resultat_ip = re.search(
-            r"from (\d{1,3}(?:\.\d{1,3}){3})",
-            ligne
-        )
+                tentatives[ip] = tentatives.get(ip, 0) + 1
 
-        if resultat_ip:
+        for ip, compteur in tentatives.items():
+            if compteur < BRUTE_FORCE_THRESHOLD:
+                continue
 
-            ip = resultat_ip.group(1)
+            description = (
+                f"{compteur} failed login attempts detected "
+                f"(threshold: {BRUTE_FORCE_THRESHOLD})"
+            )
 
-            if ip in tentatives:
+            # Keep one stored brute-force alert per source IP in this prototype.
+            curseur.execute(
+                "SELECT 1 FROM alertes WHERE type = ? AND ip = ? LIMIT 1",
+                ("Brute Force", ip),
+            )
 
-                tentatives[ip] += 1
+            if curseur.fetchone() is None:
+                curseur.execute(
+                    """
+                    INSERT INTO alertes (date, type, ip, description)
+                    VALUES (datetime('now'), ?, ?, ?)
+                    """,
+                    ("Brute Force", ip, description),
+                )
 
-            else:
+        connexion.commit()
 
-                tentatives[ip] = 1
+        curseur.execute("SELECT COUNT(*) FROM evenements")
+        nombre_evenements = curseur.fetchone()[0]
 
-# =====================================
-# 6. DÉTECTION DES ATTAQUES BRUTE FORCE
-# =====================================
+        curseur.execute("SELECT COUNT(*) FROM alertes")
+        nombre_alertes = curseur.fetchone()[0]
 
-print("\n===== ANALYSE DES TENTATIVES =====")
+        print("Analysis completed.")
+        print(f"Events stored: {nombre_evenements}")
+        print(f"Alerts stored: {nombre_alertes}")
 
-for ip, compteur in tentatives.items():
+    finally:
+        connexion.close()
 
-    print("IP :", ip)
-    print("Tentatives échouées :", compteur)
 
-    if compteur >= 5:
-
-        description = (
-            str(compteur)
-            + " tentatives de connexion échouées détectées"
-        )
-
-        # Vérification de l'existence de l'alerte
-        curseur.execute("""
-        SELECT * FROM alertes
-        WHERE type = ? AND ip = ?
-        """, ("Brute Force", ip))
-
-        alerte_existante = curseur.fetchone()
-
-        if alerte_existante is None:
-
-            curseur.execute("""
-            INSERT INTO alertes
-            (date, type, ip, description)
-            VALUES (?, ?, ?, ?)
-            """, (
-                datetime.now().strftime("%Y-%m-%d"),
-                "Brute Force",
-                ip,
-                description
-            ))
-
-            print("ALERTE détectée et enregistrée !")
-
-        else:
-
-            print("Cette alerte existe déjà.")
-
-# =====================================
-# 7. SAUVEGARDE DES DONNÉES
-# =====================================
-
-connexion.commit()
-
-print("\n================================")
-print("ANALYSE TERMINÉE AVEC SUCCÈS")
-print("================================")
-
-# =====================================
-# 8. AFFICHAGE DES STATISTIQUES
-# =====================================
-
-curseur.execute("SELECT COUNT(*) FROM evenements")
-nombre_evenements = curseur.fetchone()[0]
-
-curseur.execute("SELECT COUNT(*) FROM alertes")
-nombre_alertes = curseur.fetchone()[0]
-
-print("\nNombre total d'événements :", nombre_evenements)
-print("Nombre total d'alertes :", nombre_alertes)
-
-# =====================================
-# 9. FERMETURE DE LA CONNEXION
-# =====================================
-
-connexion.close()
-
-print("\nConnexion à la base de données fermée.")
+if __name__ == "__main__":
+    main()
