@@ -1,23 +1,22 @@
-tentatives = {}
+import unittest
 
-liste_ip = [
-    "192.168.1.10",
-    "192.168.1.10",
-    "192.168.1.10",
-    "192.168.1.10",
-    "192.168.1.10",
-    "10.0.0.8",
-    "10.0.0.8"
-]
+from detection import compter_tentatives, detecter_brute_force
 
-for ip in liste_ip:
-    if ip in tentatives:
-        tentatives[ip] += 1
-    else:
-        tentatives[ip] = 1
 
-for ip, compteur in tentatives.items():
-    print("IP :", ip, "| Tentatives :", compteur)
+class TestDetectionExamples(unittest.TestCase):
+    def test_counts_repeated_source_ip(self):
+        lines = [
+            "Failed password for admin from 192.168.1.10",
+            "Failed password for root from 192.168.1.10",
+        ]
+        self.assertEqual(compter_tentatives(lines), {"192.168.1.10": 2})
 
-    if compteur >= 5:
-        print("ALERTE : Brute Force détecté depuis", ip)
+    def test_detects_threshold(self):
+        self.assertEqual(
+            detecter_brute_force({"192.168.1.10": 5}),
+            {"192.168.1.10": 5},
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
