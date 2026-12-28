@@ -4,86 +4,51 @@ from detection import compter_tentatives, detecter_brute_force
 
 
 class TestDetection(unittest.TestCase):
-
-    # TEST 1 : compter plusieurs tentatives depuis une IP
-    def test_compter_tentatives(self):
-
+    def test_compter_tentatives_pour_une_ip(self):
         lignes = [
             "Failed password for admin from 192.168.1.10",
-            "Failed password for admin from 192.168.1.10",
-            "Failed password for admin from 192.168.1.10"
+            "Failed password for root from 192.168.1.10",
+            "Failed password for user from 192.168.1.10",
         ]
+        self.assertEqual(compter_tentatives(lignes), {"192.168.1.10": 3})
 
-        resultat = compter_tentatives(lignes)
+    def test_ignorer_connexions_reussies(self):
+        lignes = ["Accepted password for admin from 192.168.1.10"]
+        self.assertEqual(compter_tentatives(lignes), {})
 
-        attendu = {
-            "192.168.1.10": 3
-        }
-
-        self.assertEqual(resultat, attendu)
-
-
-    # TEST 2 : ignorer les connexions réussies
-    def test_connexion_reussie(self):
-
-        lignes = [
-            "Accepted password for admin from 192.168.1.10"
-        ]
-
-        resultat = compter_tentatives(lignes)
-
-        attendu = {}
-
-        self.assertEqual(resultat, attendu)
-
-
-    # TEST 3 : compter plusieurs adresses IP
-    def test_plusieurs_ip(self):
-
+    def test_compter_plusieurs_adresses(self):
         lignes = [
             "Failed password for admin from 192.168.1.10",
-            "Failed password for admin from 192.168.1.20",
-            "Failed password for admin from 192.168.1.20"
+            "Failed password for admin from 10.0.0.8",
+            "Failed password for admin from 10.0.0.8",
         ]
+        self.assertEqual(
+            compter_tentatives(lignes),
+            {"192.168.1.10": 1, "10.0.0.8": 2},
+        )
 
-        resultat = compter_tentatives(lignes)
+    def test_ignorer_adresse_ip_invalide(self):
+        lignes = ["Failed password for admin from 999.999.999.999"]
+        self.assertEqual(compter_tentatives(lignes), {})
 
-        attendu = {
-            "192.168.1.10": 1,
-            "192.168.1.20": 2
-        }
+    def test_detecter_brute_force_au_seuil(self):
+        self.assertEqual(
+            detecter_brute_force({"192.168.1.10": 5}),
+            {"192.168.1.10": 5},
+        )
 
-        self.assertEqual(resultat, attendu)
+    def test_ne_pas_signaler_sous_le_seuil(self):
+        self.assertEqual(detecter_brute_force({"192.168.1.10": 4}), {})
 
+    def test_seuil_personnalisable(self):
+        self.assertEqual(
+            detecter_brute_force({"192.168.1.10": 3}, seuil=3),
+            {"192.168.1.10": 3},
+        )
 
-    # TEST 4 : détecter un brute force
-    def test_brute_force_detecte(self):
-
-        tentatives = {
-            "192.168.1.10": 5
-        }
-
-        resultat = detecter_brute_force(tentatives)
-
-        attendu = {
-            "192.168.1.10": 5
-        }
-
-        self.assertEqual(resultat, attendu)
-
-
-    # TEST 5 : ignorer une IP sous le seuil
-    def test_brute_force_non_detecte(self):
-
-        tentatives = {
-            "192.168.1.10": 3
-        }
-
-        resultat = detecter_brute_force(tentatives)
-
-        attendu = {}
-
-        self.assertEqual(resultat, attendu)
+    def test_refuser_un_seuil_invalide(self):
+        with self.assertRaises(ValueError):
+            detecter_brute_force({}, seuil=0)
 
 
 if __name__ == "__main__":
