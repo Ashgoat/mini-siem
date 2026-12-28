@@ -74,7 +74,7 @@ streamlit run app.py
 ### 6. Run the tests
 
 ```bash
-python -m unittest -v tests_jour9
+python -m unittest discover -v
 ```
 
 ## Input log format
@@ -102,12 +102,12 @@ This is a simple demonstration rule. It does not apply a time window, correlate 
 | `database.py` | Standalone database demonstration and sample data insertion |
 | `app.py` | Streamlit dashboard |
 | `test_logs.txt` | Synthetic sample authentication logs |
-| `tests_jour9.py` | Unit tests for detection logic |
+| `tests_jour9.py`, `test_detection.py` | Unit tests for detection logic |
 | `requirements.txt` | Python dependencies |
 
 ## Limitations and next steps
 
-- The project reads a local file rather than monitoring `/var/log/auth.log) continuously.
+- The project reads a local file rather than monitoring `/var/log/auth.log` continuously.
 - Detection uses a fixed attempt threshold and does not yet consider a time window.
 - The parser supports the sample log structure; other formats may need an adapted parser.
 - Future improvements could include configurable input paths, time-window correlation, richer detection rules and additional tests.
