@@ -1,43 +1,42 @@
+import ipaddress
 import re
+from collections import Counter
+from typing import Iterable
+
+IP_PATTERN = re.compile(r"\bfrom\s+([0-9.]+)\b")
 
 
-# Fonction pour compter les tentatives échouées
-def compter_tentatives(lignes):
-
-    tentatives = {}
+def compter_tentatives(lignes: Iterable[str]) -> dict[str, int]:
+    """Count failed-password log entries by valid source IPv4 address."""
+    tentatives: Counter[str] = Counter()
 
     for ligne in lignes:
+        if "Failed password" not in ligne:
+            continue
 
-        # Vérifier les connexions échouées
-        if "Failed password" in ligne:
+        resultat_ip = IP_PATTERN.search(ligne)
+        if not resultat_ip:
+            continue
 
-            # Extraire l'adresse IP
-            resultat_ip = re.search(
-                r"from (\d{1,3}(?:\.\d{1,3}){3})",
-                ligne
-            )
+        try:
+            ip = str(ipaddress.ip_address(resultat_ip.group(1)))
+        except ValueError:
+            continue
 
-            if resultat_ip:
+        tentatives[ip] += 1
 
-                ip = resultat_ip.group(1)
-
-                # Compter les tentatives par IP
-                if ip in tentatives:
-                    tentatives[ip] += 1
-                else:
-                    tentatives[ip] = 1
-
-    return tentatives
+    return dict(tentatives)
 
 
-# Fonction pour détecter les attaques brute force
-def detecter_brute_force(tentatives, seuil=5):
+def detecter_brute_force(
+    tentatives: dict[str, int], seuil: int = 5
+) -> dict[str, int]:
+    """Return source IPs whose failed-login count meets the threshold."""
+    if seuil < 1:
+        raise ValueError("Le seuil doit être supérieur ou égal à 1.")
 
-    alertes = {}
-
-    for ip, compteur in tentatives.items():
-
-        if compteur >= seuil:
-            alertes[ip] = compteur
-
-    return alertes
+    return {
+        ip: compteur
+        for ip, compteur in tentatives.items()
+        if compteur >= seuil
+    }
